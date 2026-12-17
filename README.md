@@ -132,6 +132,7 @@ curl -s -u "$USER" -H "X-Tenant: $TENANT" -H "Content-Type: application/json" \
 
   | Direction | Value | Formula |
   |---|---|---|
+  | `CONSUMPTION` | Purchased from EVU (kWh) | G.01 − G.03 |
   | `CONSUMPTION` | REC coverage rate (%) | G.03 / G.01 × 100 |
   | `GENERATION` | Sold to EEG (kWh) | G.01 − P.01 |
   | `GENERATION` | REC feed-in share (%) | (G.01 − P.01) / G.01 × 100 |
@@ -468,8 +469,8 @@ python3 eegf_read.py --json energy AT0030000000000000000000000123456 --from 2026
 rows (first and last 30) and the totals; `--csv` writes all rows (separator `;`). Values in kWh;
 the meaning of each column is in section 2.3:
 
-- consumer: `consumption_G01`, `allocation_G02`, `utilization_G03`, plus `REC_coverage_%`
-  (= `utilization_G03` / `consumption_G01`)
+- consumer: `consumption_G01`, `allocation_G02`, `utilization_G03`, plus `purchased_from_EVU`
+  (= `consumption_G01` − `utilization_G03`) and `REC_coverage_%` (= `utilization_G03` / `consumption_G01`)
 - producer: `production_G01`, `surplus_P01`, plus `sold_to_EEG` (= `production_G01` − `surplus_P01`) and
   `REC_feed_in_%` (= `sold_to_EEG` / `production_G01`)
 
@@ -477,7 +478,7 @@ The percentages are empty where the denominator is 0 (no consumption or producti
 the table the script prints the totals and the rates for the whole period, computed from the totals:
 ```
 Totals: consumption_G01 312.480 kWh, allocation_G02 118.020 kWh, utilization_G03 97.355 kWh
-REC coverage rate: 31.2 % (of consumption)
+Purchased from EVU: 215.125 kWh, REC coverage rate: 31.2 % (of consumption)
 ```
 ```
 Totals: production_G01 845.100 kWh, surplus_P01 402.660 kWh
