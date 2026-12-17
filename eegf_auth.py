@@ -130,9 +130,9 @@ def login_with_password(username: str, password: str, timeout: int = 30) -> dict
         if re.search(r'name="otp"|name="totp"', r.text):
             raise AuthError("This login uses two-factor authentication, which a script cannot answer. Use a "
                             "login without 2FA, or a refresh token file (see the top of eegf_auth.py).")
-        raise AuthError(f"Keycloak wants something else before the login is complete ({message or 'e.g. update the '
-                        f'password, accept terms or verify the e-mail address'}). Log in once in the browser "
-                        f"with this user and finish that step, then try again.")
+        pending = message or "e.g. update the password, accept terms or verify the e-mail address"
+        raise AuthError(f"Keycloak wants something else before the login is complete ({pending}). Log in once "
+                        f"in the browser with this user and finish that step, then try again.")
 
     answer = parse_qs(urlparse(location).query or urlparse(location).fragment)
     if "error" in answer:
