@@ -310,14 +310,31 @@ curl -s "${E[@]}" -d '{"type": "YM", "year": 2026, "segment": 11}' \
 | `POST /energystore/eeg/v2/{ecId}/summary` | `{"type": "YM", "year": 2026, "segment": 11}` | list with community totals: `consumed`, `distributed`, `allocated`, `produced`, `unused`, `cntConsumer`, `cntProducer`, `qoVConsumer`, `qoVProducer` |
 | `POST /energystore/eeg/v2/{ecId}/report` | see below | `id`, `meta` (per metering point: `id`, `name`, `dir`, `count`, `period_start`, `period_end`, `sourceIdx`), `participantReports` (`participantId`, `meters`), `totalConsumption`, `totalProduction` |
 
-Report request for one month and one metering point:
-```json
-{"reportInterval": {"type": "YM", "year": 2026, "segment": 11},
- "participants": [{"participantId": "<member UUID>",
-   "meters": [{"meterId": "AT003…", "meterDir": "CONSUMPTION", "from": <activeSince, ms>, "until": <inactiveSince, ms>}]}]}
+**Report for one month and one metering point.** The request names the member (UUID) and, per metering
+point, its direction and the period it belongs to the member: `participantState.activeSince` and
+`inactiveSince` from `GET /api/participant` (section 4). Look them up first:
+```bash
+MP=AT0030000000000000000000000123456
+curl -s -H "Authorization: Bearer $TOKEN" -H "tenant: $TENANT" https://eegfaktura.at/api/participant \
+  | jq --arg mp "$MP" '.[] | .id as $id | .meters[] | select(.meteringPoint == $mp)
+      | {participantId: $id, meterDir: .direction, activeSince: .participantState.activeSince,
+         inactiveSince: .participantState.inactiveSince}'
 ```
-`from` and `until` are the metering point's `participantState.activeSince` / `inactiveSince` (section 4) as
-milliseconds of local midnight.
+`from` and `until` are those two dates as milliseconds of local midnight (Vienna). With GNU `date` (Linux):
+`TZ=Europe/Vienna date -d 2025-03-01 +%s000` → `1740783600000`. A metering point that is still active has
+a date far in the future as `inactiveSince`, e.g. 2999-12-31 → `32503590000000`.
+
+```bash
+curl -s "${E[@]}" "https://eegfaktura.at/energystore/eeg/v2/$EC_ID/report" -d @- <<'JSON'
+{"reportInterval": {"type": "YM", "year": 2026, "segment": 11},
+ "participants": [{"participantId": "3f1c2a9e-0000-0000-0000-000000000000",
+   "meters": [{"meterId": "AT0030000000000000000000000123456", "meterDir": "CONSUMPTION",
+               "from": 1740783600000, "until": 32503590000000}]}]}
+JSON
+```
+`-d @-` reads the body from the lines up to `JSON`. For several metering points or members, add entries to
+`meters` and `participants`. `reportInterval` takes the same `type`/`year`/`segment` as `summary`
+(`YM` = month, `segment` = month number).
 
 ---
 
