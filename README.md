@@ -115,7 +115,7 @@ curl -s -u "$USER" -H "X-Tenant: $TENANT" -H "Content-Type: application/json" \
 ```
 - `start` and `end` in milliseconds; local midnight (Europe/Vienna) for whole days.
 - Without `?f=`: 15-minute values, 96 per day. `?f=agg(1d)`: one value per day (30 for a 30-day month).
-- A consumer metering point has 3 values per point and `qov` has one entry per value (`1` in all tested data).
+- A consumer metering point has 3 values per point, a producer 2; `qov` has one entry per value (`1` in all tested data).
   `qov` is the data quality (`1` = measured).
 - The values, in kWh, in this order (names as in the grid operators' energy data; `eegf_read.py` uses the
   column names in the last column):
@@ -128,7 +128,6 @@ curl -s -u "$USER" -H "X-Tenant: $TENANT" -H "Content-Type: application/json" \
   | `GENERATION` | 0 | G.01 | Gesamte gemeinschaftliche Erzeugung: total production | `production_G01` |
   | `GENERATION` | 1 | P.01 | Gesamt/Überschusserzeugung, Gemeinschaftsüberschuss: production the community did not take | `surplus_P01` |
 
-  The producer layout matches the eegfaktura source code; it was not checked with real data.
 - Derived values (computed by `eegf_read.py`, not sent by the API):
 
   | Direction | Value | Formula |
