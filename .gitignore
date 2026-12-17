@@ -1,0 +1,7 @@
+# tokens and reports: never commit
+.eegf_refresh_token
+.eegf_refresh_token.tmp
+verify_report.json
+*.csv
+__pycache__/
+.env
