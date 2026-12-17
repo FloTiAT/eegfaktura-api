@@ -327,26 +327,168 @@ quarter.
 
 ## 10. Scripts in this repository
 
-Python 3.10+ and `requests` (`pip install requests`). Configuration by environment variables: `EEGF_TENANT`,
-`EEGF_USER`, `EEGF_PASS` (asked for at the prompt if not set). Keep passwords and tokens out of version control;
-`.gitignore` excludes the token file and the reports.
+All scripts only read: they change no data and send nothing to the grid operator.
 
 | Script | What it does |
 |---|---|
-| `eegf_auth.py` | Bearer token helper. Logs in with `EEGF_USER`/`EEGF_PASS` as in section 3.1, renews the access token, logs in again when the session has ended, and logs the session out when the script ends. Fallbacks: `EEGF_TOKEN` (copied access token) or `.eegf_refresh_token` (copied refresh token), section 3.5. Never retries a refused password. `python3 eegf_auth.py` shows which way was used, the user, tenants, groups and the token lifetime. |
-| `eegf_read.py` | Read-only: `members` (Basic master data plus e-mail addresses through the Bearer login), `meters <member>` (by number, UUID, e-mail or name), `energy <metering point> --from YYYY-MM-DD --to YYYY-MM-DD [--agg 1h\|1d\|1w\|1m] [--csv file]`. Basic auth by default, `--bearer` for the web app's routes. `--json` prints the raw answers. Settings can also go into the `SETTINGS` block at the top of the file. |
-| `verify_readonly.py` | Re-runs the checks behind this document (sections 2–8) and writes `verify_report.json`. Reads only. The report contains status codes, field names, counts and lifetimes, but no names, e-mail addresses, IDs or tokens. |
+| `eegf_auth.py` | Bearer token helper used by the other scripts. Logs in as in section 3.1, renews the access token, logs in again when the session has ended, and logs the session out when the script ends. |
+| `eegf_read.py` | Command line tool: members, metering points, community id, energy data. |
+| `verify_readonly.py` | Re-runs the checks behind this document (sections 2–8) and writes `verify_report.json`. |
 | `verify_refresh_file.py` | Checks a refresh token copied from the browser (section 3.5) without logging the browser session out. |
 
+### 10.1 Setup
+
+Python 3.10 or newer, and `requests`:
+
 ```bash
-export EEGF_TENANT=RC100123 EEGF_USER='api-user'
-python3 eegf_auth.py
-python3 eegf_read.py members
-python3 eegf_read.py energy AT0030000000000000000000000123456 --from 2026-11-01 --to 2026-11-30 --agg 1d
+git clone https://github.com/FloTiAT/eegfaktura-api.git
+cd eegfaktura-api
+python3 -m venv .venv && . .venv/bin/activate      # optional
+pip install requests
 ```
 
-The login in section 3.1 uses Keycloak's login page, which is not an official API: if the operator changes it,
-`eegf_auth.py` reports which step failed, and the browser fallback (section 3.5) still works.
+The user needs the `EEG_ADMIN` group and must not use two-factor authentication (section 9).
+
+### 10.2 Settings
+
+Each value is taken from the first place that has it: command line option, environment variable, then the
+`SETTINGS` block at the top of `eegf_read.py`.
+
+| Variable | Option | Meaning |
+|---|---|---|
+| `EEGF_TENANT` | `--tenant` | tenant, usually the RC number. Required |
+| `EEGF_USER` | `--user` | eegfaktura user (`EEG_ADMIN`). Required for Basic auth and for the login |
+| `EEGF_PASS` | `--password` | password. Leave it unset to be asked at the prompt (not shown on screen) |
+| `EEGF_EC_ID` | `--ec-id` | community id (`AT00…`, 33 characters) for energy data with Basic auth. Optional: if it is missing, `eegf_read.py` reads it from `GET /api/eeg` with a Bearer login (section 5) and prints it, so you can set it and skip that login next time |
+| `EEGF_RC_NR` | `--rc-nr` | RC number for the energystore, only if it differs from the tenant |
+| `EEGF_APP` | `--app` | host, default `https://eegfaktura.at` |
+| `EEGF_TOKEN` | – | fallback: access token copied from the browser (section 3.5), used instead of the login |
+| `EEGF_REFRESH_FILE` | – | fallback: path of a refresh token copied from the browser, default `.eegf_refresh_token` |
+
+Linux and macOS:
+```bash
+export EEGF_TENANT=RC100123 EEGF_USER='api-user'
+```
+Windows PowerShell:
+```powershell
+$env:EEGF_TENANT = "RC100123"; $env:EEGF_USER = "api-user"
+```
+
+**Where tokens are kept.** With `EEGF_USER`/`EEGF_PASS`, access and refresh token stay in memory only, and the
+session is logged out when the script ends. Only the browser fallback uses a file: `.eegf_refresh_token`,
+rewritten with each renewed token and readable only by the owner. It is valid for up to a year (section 3.2):
+treat it like a password. `.gitignore` excludes it, `verify_report.json` and `*.csv`.
+
+### 10.3 `eegf_auth.py`: test the login
+
+```bash
+python3 eegf_auth.py
+```
+Prints which way was used (login, `EEGF_TOKEN` or refresh token file), the user, the tenants, the groups and
+how long the access token is valid, then logs out. Run this first when something doesn't work. A refused
+password is never retried, because repeated failed logins lock the user.
+
+In your own code:
+```python
+import requests
+from eegf_auth import TokenProvider, BearerAuth
+
+provider = TokenProvider(username="api-user", password="…")
+# TokenProvider() alone reads EEGF_TOKEN, else EEGF_USER/EEGF_PASS, else the refresh token file
+s = requests.Session()
+s.auth = BearerAuth(provider)          # sets a fresh "Authorization: Bearer …" on every request
+s.headers["tenant"] = "RC100123"
+print(s.get("https://eegfaktura.at/api/eeg").json()["communityId"])
+# the session is logged out automatically when the script ends
+```
+
+### 10.4 `eegf_read.py`: members, metering points, energy data
+
+Basic auth (section 2) is the default. `--bearer` uses the web app's routes (sections 4–6) for everything.
+Both use the same user and password.
+
+| Command | Basic (default) | `--bearer` |
+|---|---|---|
+| `members` | `GET /api/master/masterdata`; e-mail addresses from `GET /api/participant` with a Bearer login (`--no-emails` skips it) | `GET /api/participant` |
+| `meters <member>` | `GET /api/master/masterdata` | `GET /api/participant` |
+| `community` | `GET /api/eeg` with a Bearer login | `GET /api/eeg` |
+| `energy <metering point>` | `POST /energystore/query/rawdata`; community id from `EEGF_EC_ID`, else from `GET /api/eeg` with a Bearer login | `POST /energystore/eeg/v2/{ecId}/raw`, community id from `GET /api/eeg` |
+
+Global options go **before** the command: `python3 eegf_read.py --bearer --json members`.
+
+**Members**
+```bash
+python3 eegf_read.py members                  # table: number, name, status, member since, e-mail, metering points
+python3 eegf_read.py members --no-emails      # Basic only, without the Bearer login
+python3 eegf_read.py --bearer members         # full member data from the web app's route
+python3 eegf_read.py --json members > members.json
+```
+
+**Metering points of one member**, found by participant number, UUID (`--bearer`), e-mail address or part
+of the name:
+```bash
+python3 eegf_read.py meters 042
+python3 eegf_read.py meters anna@example.com
+python3 eegf_read.py meters "Huber"           # must match exactly one member
+python3 eegf_read.py --bearer meters 042      # adds process state and supply gaps
+```
+
+**Community id**, to put into `EEGF_EC_ID`:
+```bash
+python3 eegf_read.py community
+```
+
+**Energy data** of one metering point, days in Vienna time, `--to` included:
+```bash
+python3 eegf_read.py energy AT0030000000000000000000000123456 --from 2026-11-01 --to 2026-11-30 --agg 1d
+python3 eegf_read.py energy AT0030000000000000000000000123456 --from 2026-11-15 --to 2026-11-15   # 96 quarter hours
+python3 eegf_read.py energy AT0030000000000000000000000123456 --from 2026-01-01 --to 2026-12-31 --agg 1m --csv 2026.csv
+python3 eegf_read.py --json energy AT0030000000000000000000000123456 --from 2026-11-01 --to 2026-11-30
+```
+`--agg` sums per `1h`, `1d`, `1w` or `1m`; without it you get 15-minute values. The table shows at most 60
+rows (first and last 30) and the totals; `--csv` writes all rows (separator `;`). Values in kWh; the
+column names follow the energystore documentation (section 2.3):
+
+- consumer (3 values): `consumption_G01`, `allocation_G02`, `utilization_G03`
+- producer (2 values): `production_G01`, `surplus_P01` (not checked with real data)
+
+`Quality` lists the `qov` per value (`1` = measured, the only value seen in the tests); the script prints a
+note when a higher value occurs.
+
+**Several metering points or members** in a shell loop:
+```bash
+for mp in AT003…01 AT003…02; do
+  python3 eegf_read.py energy "$mp" --from 2026-11-01 --to 2026-11-30 --agg 1m --csv "$mp.csv"
+done
+```
+Each run logs in again if it needs a Bearer token. To fetch a lot, set `EEGF_EC_ID` (no login for energy
+data in Basic mode) or write your own loop with `TokenProvider` (10.3), which keeps one session.
+
+**Errors**
+
+| Message | Cause |
+|---|---|
+| `Tenant is not set` / `User is not set` | set `EEGF_TENANT` / `EEGF_USER` |
+| `403 … check user/password, the EEG_ADMIN group and the tenant` | wrong password for Basic auth, user without `EEG_ADMIN`, or wrong tenant |
+| `Login refused …` | wrong password in the Bearer login; not retried |
+| `Energy data with Basic auth needs the community id …` | `EEGF_EC_ID` is missing and the Bearer login failed: set `EEGF_EC_ID` |
+| `E-mail addresses not shown: …` | the member list is shown without e-mail; the reason follows |
+| `No energy data for …` | metering point not active in that period, or no data delivered for it yet |
+
+### 10.5 Verification scripts
+
+```bash
+python3 verify_readonly.py                    # sections 2–8, writes verify_report.json
+EEGF_TENANT=RC100123 python3 verify_refresh_file.py   # needs .eegf_refresh_token, see section 3.5
+```
+`verify_report.json` contains status codes, field names, counts and lifetimes, but no names, e-mail
+addresses, IDs or tokens, so it can be shared to report changes in the API.
+
+### 10.6 If the login page changes
+
+The login in section 3.1 uses Keycloak's login page, which is not an official API. If the operator changes
+it, `eegf_auth.py` reports which step failed; the Basic routes keep working, and the browser fallback
+(section 3.5) still gives a Bearer token.
 
 ---
 

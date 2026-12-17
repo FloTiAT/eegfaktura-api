@@ -6,6 +6,7 @@ fetch the energy data of a metering point. Nothing is changed and nothing is sen
 Commands
   python3 eegf_read.py members                         # all members, with e-mail addresses (see below)
   python3 eegf_read.py meters 042                      # metering points of a member (number, UUID, e-mail or name)
+  python3 eegf_read.py community                       # community id (AT00…), RC number, name
   python3 eegf_read.py energy AT003...123456 --from 2026-11-01 --to 2026-11-30
         [--agg 1d]          sums per hour/day/week/month: 1h, 1d, 1w, 1m (default: 15-minute values)
         [--csv out.csv]     also write the values to a CSV file
@@ -14,7 +15,8 @@ Commands
 Login: one EEG_ADMIN user and password for everything (see README.md, sections 2 and 3).
   Basic (default)    the official "external API":
                        members/meters -> GET /api/master/masterdata (no e-mail, phone, address, bank data or UUID)
-                       energy         -> POST /energystore/query/rawdata
+                       energy         -> POST /energystore/query/rawdata; it needs the community id: EEGF_EC_ID,
+                                         or read once from GET /api/eeg with a Bearer login (same user/password)
                      The e-mail addresses are added from GET /api/participant with a Bearer token, which
                      eegf_auth.py gets by logging in with the same user and password like the web app.
                      --no-emails skips that; a copied browser token (EEGF_TOKEN) is used instead if set.
@@ -26,7 +28,8 @@ Settings: each value is taken from the first place that has it
   2. environment    EEGF_TENANT, EEGF_USER, EEGF_PASS, EEGF_EC_ID, EEGF_RC_NR, EEGF_APP
   3. SETTINGS block below in this file
   A missing password is asked for at the prompt (not shown on screen).
-  EEGF_EC_ID = community id ("AT00…", needed for energy data with Basic auth);
+  EEGF_EC_ID = community id ("AT00…") for energy data with Basic auth; if missing, it is read with a Bearer
+               login (same user/password), which costs one extra login per run;
   EEGF_RC_NR only if your RC number differs from the tenant (GEA sub-communities).
 """
 import argparse
@@ -45,7 +48,7 @@ SETTINGS = {
     "EEGF_TENANT": "",      # your tenant, usually the RC number, e.g. "RC100123"
     "EEGF_USER":   "",      # eegfaktura login of an EEG_ADMIN user (without two-factor authentication)
     "EEGF_PASS":   "",      # leave empty to be asked at the prompt; if you fill it in, protect this file
-    "EEGF_EC_ID":  "",      # community id ("AT00…"), needed for energy data with Basic auth
+    "EEGF_EC_ID":  "",      # community id ("AT00…") for energy data with Basic auth; empty: read via Bearer
     "EEGF_RC_NR":  "",      # only if the RC number differs from the tenant (GEA sub-communities)
 }
 # -----------------------------------------------------------------------------------------------------------------
@@ -78,7 +81,8 @@ class Api:
         self.app = setting("EEGF_APP", args.app, required=True, label="App URL").rstrip("/")
         self.tenant = setting("EEGF_TENANT", args.tenant, required=True, label="Tenant")
         self.ec_id = setting("EEGF_EC_ID", args.ec_id)
-        self.rc_nr = setting("EEGF_RC_NR", args.rc_nr) or self.tenant
+        self.rc_nr_set = setting("EEGF_RC_NR", args.rc_nr)
+        self.rc_nr = self.rc_nr_set or self.tenant
         self.basic = not args.bearer
         self.s = requests.Session()
         self.s.headers["Accept"] = "application/json"
@@ -116,31 +120,49 @@ class Api:
             self._provider = TokenProvider(username=self.user or None, password=self.password or None)
         return self._provider
 
-    def bearer_emails(self) -> dict:
-        """E-mail per participant number, read with a Bearer token from GET /api/participant (Basic mode only:
-        the master data API has no e-mail addresses). The token comes from a login with the same user/password."""
+    def bearer_get(self, path: str, what: str):
+        """GET a web app route with a Bearer token, from Basic mode. The token comes from a login with the same
+        user/password (eegf_auth.py), or from EEGF_TOKEN / the refresh token file."""
         from eegf_auth import BearerAuth
         provider = self.token_provider()
         provider.token()  # fails early with a clear AuthError when there is no token
-        r = requests.get(f"{self.app}/api/participant", timeout=180, auth=BearerAuth(provider),
+        r = requests.get(f"{self.app}{path}", timeout=180, auth=BearerAuth(provider),
                          headers={"tenant": self.tenant, "Accept": "application/json"})
         if r.status_code in (401, 403):
-            raise EegFakturaError(f"{r.status_code} reading e-mail addresses: check the token, the EEG_ADMIN group "
+            raise EegFakturaError(f"{r.status_code} reading {what}: check the token, the EEG_ADMIN group "
                                   f"and the tenant.")
         r.raise_for_status()
+        return r.json()
+
+    def bearer_emails(self) -> dict:
+        """E-mail per participant number from GET /api/participant (Basic mode only: the master data API has
+        no e-mail addresses)."""
         return {str(p.get("participantNumber") or ""): (p.get("contact") or {}).get("email") or ""
-                for p in r.json() if p.get("participantNumber")}
+                for p in self.bearer_get("/api/participant", "e-mail addresses") if p.get("participantNumber")}
 
     def eeg(self):
-        """EEG record (Bearer only): name, rcNumber, communityId, ..."""
+        """Community id and RC number for the energy data.
+        Basic: EEGF_EC_ID if set; otherwise read once from GET /api/eeg with a Bearer token (same user/password).
+        Bearer: always from GET /api/eeg."""
         if self._eeg is None:
-            if self.basic:
-                if not self.ec_id:
-                    raise EegFakturaError("Energy data with Basic auth needs the community id (AT00…): --ec-id, "
-                                          "EEGF_EC_ID or the SETTINGS block. (With --bearer it is read automatically.)")
+            if self.basic and self.ec_id:
                 self._eeg = {"communityId": self.ec_id, "rcNumber": self.rc_nr}
+            elif self.basic:
+                try:
+                    eeg = self.bearer_get("/api/eeg", "the community id")
+                except Exception as e:  # login refused, 2FA, network error, no token
+                    raise EegFakturaError(
+                        f"Energy data with Basic auth needs the community id (AT00…), and reading it with a "
+                        f"Bearer token failed: {e}\nSet it with --ec-id, EEGF_EC_ID or the SETTINGS block "
+                        f"(eegf_read.py community shows it once a Bearer login works).") from None
+                self._eeg = {"communityId": eeg.get("communityId"), "rcNumber": self.rc_nr_set or
+                             eeg.get("rcNumber") or self.tenant}
+                print(f"Community id {self._eeg['communityId']} read via Bearer. Set EEGF_EC_ID to it to skip "
+                      f"this login next time.", file=sys.stderr)
             else:
                 self._eeg = self._call("GET", f"{self.app}/api/eeg")
+                if self.rc_nr_set:
+                    self._eeg = {**self._eeg, "rcNumber": self.rc_nr_set}
         return self._eeg
 
     def members(self):
@@ -306,6 +328,16 @@ def cmd_meters(api: Api, args):
                        "Inactive since", "Equipment", "Supply gaps"])
 
 
+def cmd_community(api: Api, args):
+    eeg = api.bearer_get("/api/eeg", "the community") if api.basic else api._call("GET", f"{api.app}/api/eeg")
+    if args.json:
+        print(json.dumps(eeg, indent=2, ensure_ascii=False))
+        return
+    for label, key in (("Name", "name"), ("Community id (EEGF_EC_ID)", "communityId"),
+                       ("RC number", "rcNumber"), ("Settlement interval", "settlementInterval")):
+        print(f"{label + ':':28}{eeg.get(key) or ''}")
+
+
 def cmd_energy(api: Api, args):
     start, end = date.fromisoformat(args.date_from), date.fromisoformat(args.date_to)
     if end < start:
@@ -319,7 +351,7 @@ def cmd_energy(api: Api, args):
     series = result.get(mp)
     if not series or not series.get("data"):
         print(f"No energy data for {mp} between {start} and {end}. "
-              f"(Is it active in that period? Full month data usually arrives around the 5th of the next month.)")
+              f"(Is it active in that period, and has the grid operator delivered the data yet?)")
         return
     data = series["data"]
     columns = PRODUCER_COLUMNS if len(data[0]["value"]) == 2 else CONSUMER_COLUMNS
@@ -356,7 +388,8 @@ def main():
     ap.add_argument("--tenant", help="tenant, usually the RC number (EEGF_TENANT)")
     ap.add_argument("--user", help="eegfaktura user for Basic auth (EEGF_USER)")
     ap.add_argument("--password", help="password (EEGF_PASS); better leave it out and type it at the prompt")
-    ap.add_argument("--ec-id", help="community id AT00… (EEGF_EC_ID), for energy data with Basic auth")
+    ap.add_argument("--ec-id", help="community id AT00… (EEGF_EC_ID), for energy data with Basic auth; "
+                                       "if missing it is read via a Bearer login")
     ap.add_argument("--rc-nr", help="RC number if it differs from the tenant (EEGF_RC_NR)")
     ap.add_argument("--json", action="store_true", help="print the raw API answer")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -365,6 +398,7 @@ def main():
                    help="Basic mode: do not add e-mail addresses (saves the Bearer login)")
     p = sub.add_parser("meters", help="list the metering points of a member")
     p.add_argument("member", help="participant number, UUID, e-mail or (part of the) name")
+    sub.add_parser("community", help="community id, RC number and name (GET /api/eeg, Bearer)")
     p = sub.add_parser("energy", help="energy data of a metering point")
     p.add_argument("metering_point")
     p.add_argument("--from", dest="date_from", required=True, help="first day, YYYY-MM-DD")
@@ -374,7 +408,8 @@ def main():
     args = ap.parse_args()
 
     api = Api(args)
-    {"members": cmd_members, "meters": cmd_meters, "energy": cmd_energy}[args.cmd](api, args)
+    {"members": cmd_members, "meters": cmd_meters, "community": cmd_community,
+     "energy": cmd_energy}[args.cmd](api, args)
 
 
 if __name__ == "__main__":
