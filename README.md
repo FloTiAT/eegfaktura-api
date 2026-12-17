@@ -23,6 +23,7 @@ Only reading was tested. Nothing in this document creates, changes or sends data
 8. [Status codes](#8-status-codes)
 9. [Not verified](#9-not-verified)
 10. [Scripts in this repository](#10-scripts-in-this-repository)
+11. [License and contributors](#11-license-and-contributors)
 
 ---
 
@@ -346,4 +347,15 @@ python3 eegf_read.py energy AT0030000000000000000000000123456 --from 2026-11-01 
 
 The login in section 3.1 uses Keycloak's login page, which is not an official API: if the operator changes it,
 `eegf_auth.py` reports which step failed, and the browser fallback (section 3.5) still works.
+
+---
+
+## 11. License and contributors
+
+[MIT No Attribution](LICENSE) (MIT-0), Copyright (c) 2026 Florian Tischler. You may use, copy and change the
+documentation and the scripts without giving credit.
+
+Contributors:
+- Florian Tischler: tests on eegfaktura.at, maintainer
+- [Claude](https://claude.ai) (Anthropic): research in the eegfaktura source code, scripts and documentation
 
