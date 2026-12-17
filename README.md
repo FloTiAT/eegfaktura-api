@@ -116,8 +116,28 @@ curl -s -u "$USER" -H "X-Tenant: $TENANT" -H "Content-Type: application/json" \
 - `start` and `end` in milliseconds; local midnight (Europe/Vienna) for whole days.
 - Without `?f=`: 15-minute values, 96 per day. `?f=agg(1d)`: one value per day (30 for a 30-day month).
 - A consumer metering point has 3 values per point and `qov` has one entry per value (`1` in all tested data).
-  According to the energystore documentation the values are `[G.01 consumption, G.02 allocation,
-  G.03 utilization]` in kWh, and `qov` is the data quality (`1` = measured).
+  `qov` is the data quality (`1` = measured).
+- The values, in kWh, in this order (names as in the grid operators' energy data; `eegf_read.py` uses the
+  column names in the last column):
+
+  | Direction | Index | Code | Meaning | `eegf_read.py` column |
+  |---|---|---|---|---|
+  | `CONSUMPTION` | 0 | G.01 | Gesamtverbrauch lt. Messung (bei Teilnahme gem. Erzeugung): total consumption measured | `consumption_G01` |
+  | `CONSUMPTION` | 1 | G.02 | Anteil gemeinschaftliche Erzeugung: share of the community's production allocated to this point | `allocation_G02` |
+  | `CONSUMPTION` | 2 | G.03 | Eigendeckung gemeinschaftliche Erzeugung: part of the consumption covered by the community | `utilization_G03` |
+  | `GENERATION` | 0 | G.01 | Gesamte gemeinschaftliche Erzeugung: total production | `production_G01` |
+  | `GENERATION` | 1 | P.01 | Gesamt/Überschusserzeugung, Gemeinschaftsüberschuss: production the community did not take | `surplus_P01` |
+
+  The producer layout matches the eegfaktura source code; it was not checked with real data.
+- Derived values (computed by `eegf_read.py`, not sent by the API):
+
+  | Direction | Value | Formula |
+  |---|---|---|
+  | `CONSUMPTION` | REC coverage rate (%) | G.03 / G.01 × 100 |
+  | `GENERATION` | Sold to EEG (kWh) | G.01 − P.01 |
+  | `GENERATION` | REC feed-in share (%) | (G.01 − P.01) / G.01 × 100 |
+
+  For a period, compute the rates from the sums, not as the average of the per-interval rates.
 - `"format": "csv"` in the body returns `text/csv`, comma-separated: 3 header lines, then one line per time. Each
   value has its own column (3 per consumer), and a header line repeats the metering point ID per column.
 
@@ -446,11 +466,25 @@ python3 eegf_read.py energy AT0030000000000000000000000123456 --from 2026-01-01 
 python3 eegf_read.py --json energy AT0030000000000000000000000123456 --from 2026-11-01 --to 2026-11-30
 ```
 `--agg` sums per `1h`, `1d`, `1w` or `1m`; without it you get 15-minute values. The table shows at most 60
-rows (first and last 30) and the totals; `--csv` writes all rows (separator `;`). Values in kWh; the
-column names follow the energystore documentation (section 2.3):
+rows (first and last 30) and the totals; `--csv` writes all rows (separator `;`). Values in kWh;
+the meaning of each column is in section 2.3:
 
-- consumer (3 values): `consumption_G01`, `allocation_G02`, `utilization_G03`
-- producer (2 values): `production_G01`, `surplus_P01` (not checked with real data)
+- consumer: `consumption_G01`, `allocation_G02`, `utilization_G03`, plus `REC_coverage_%`
+  (= `utilization_G03` / `consumption_G01`)
+- producer: `production_G01`, `surplus_P01`, plus `sold_to_EEG` (= `production_G01` − `surplus_P01`) and
+  `REC_feed_in_%` (= `sold_to_EEG` / `production_G01`)
+
+The percentages are empty where the denominator is 0 (no consumption or production in that interval). Below
+the table the script prints the totals and the rates for the whole period, computed from the totals:
+```
+Totals: consumption_G01 312.480 kWh, allocation_G02 118.020 kWh, utilization_G03 97.355 kWh
+REC coverage rate: 31.2 % (of consumption)
+```
+```
+Totals: production_G01 845.100 kWh, surplus_P01 402.660 kWh
+Sold to EEG: 442.440 kWh, REC feed-in share: 52.4 % (of production)
+```
+(example values)
 
 `Quality` lists the `qov` per value (`1` = measured, the only value seen in the tests); the script prints a
 note when a higher value occurs.

@@ -10,6 +10,7 @@ Commands
   python3 eegf_read.py energy AT003...123456 --from 2026-11-01 --to 2026-11-30
         [--agg 1d]          sums per hour/day/week/month: 1h, 1d, 1w, 1m (default: 15-minute values)
         [--csv out.csv]     also write the values to a CSV file
+        consumer: adds REC coverage % (G03/G01); producer: sold to EEG (G01-P01) and REC feed-in % (sold/G01)
   add --json to any command for the raw API answer
 
 Login: one EEG_ADMIN user and password for everything (see README.md, sections 2 and 3).
@@ -56,6 +57,20 @@ SETTINGS = {
 VIENNA = ZoneInfo("Europe/Vienna")
 CONSUMER_COLUMNS = ["consumption_G01", "allocation_G02", "utilization_G03"]   # kWh per interval
 PRODUCER_COLUMNS = ["production_G01", "surplus_P01"]
+# computed from them (see README section 2.3): consumer REC coverage = G03 / G01;
+# producer sold to EEG = G01 - P01, REC feed-in share = sold / G01
+
+
+def percent(part: float, whole: float) -> str:
+    return f"{100 * part / whole:.1f}" if whole > 0 else ""
+
+
+def computed(values: list, producer: bool) -> list:
+    """Derived values for one row (or the totals): producer [sold to EEG, feed-in %], consumer [coverage %]."""
+    if producer:
+        sold = values[0] - values[1]
+        return [f"{sold:.3f}", percent(sold, values[0])]
+    return [percent(values[2], values[0])]
 
 
 class EegFakturaError(Exception):
@@ -354,12 +369,15 @@ def cmd_energy(api: Api, args):
               f"(Is it active in that period, and has the grid operator delivered the data yet?)")
         return
     data = series["data"]
-    columns = PRODUCER_COLUMNS if len(data[0]["value"]) == 2 else CONSUMER_COLUMNS
+    producer = len(data[0]["value"]) == 2
+    columns = PRODUCER_COLUMNS if producer else CONSUMER_COLUMNS
+    extra = ["sold_to_EEG", "REC_feed_in_%"] if producer else ["REC_coverage_%"]
     rows = []
     for d in data:
         ts = datetime.fromtimestamp(d["ts"] / 1000, VIENNA).strftime("%Y-%m-%d %H:%M")
-        rows.append((ts, *(f"{v:.3f}" for v in d["value"]), ",".join(str(q) for q in d.get("qov") or [])))
-    headers = ["Time (Vienna)", *columns, "Quality"]
+        rows.append((ts, *(f"{v:.3f}" for v in d["value"]), *computed(d["value"], producer),
+                     ",".join(str(q) for q in d.get("qov") or [])))
+    headers = ["Time (Vienna)", *columns, *extra, "Quality"]
 
     shown = rows if len(rows) <= 60 else rows[:30] + [("...",) * len(headers)] + rows[-30:]
     print(f"{mp} ({series.get('direction')}), {start} – {end}, "
@@ -368,6 +386,11 @@ def cmd_energy(api: Api, args):
 
     totals = [sum(d["value"][i] for d in data) for i in range(len(columns))]
     print("\nTotals: " + ", ".join(f"{c} {t:.3f} kWh" for c, t in zip(columns, totals)))
+    derived = computed(totals, producer)
+    if producer:
+        print(f"Sold to EEG: {derived[0]} kWh, REC feed-in share: {derived[1] or '–'} % (of production)")
+    else:
+        print(f"REC coverage rate: {derived[0] or '–'} % (of consumption)")
     worst = max((q for d in data for q in d.get("qov") or [] if q), default=0)
     if worst >= 2:
         print(f"Note: some values have quality L{worst} (estimated/replacement values), not only L1 (measured).")
