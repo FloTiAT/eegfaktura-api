@@ -60,9 +60,10 @@ Three of them were tested: they only read data. The fourth, `POST /api/master/up
 to the grid operator and was not tested.
 
 ```bash
+EEGF_USER='api-user' # eegfaktura user; curl asks for the password
 TENANT=RC100123      # tenant of the community, usually its RC number
 EC_ID=AT00300000000RC100123000000000000   # community id, 33 characters (GET /api/eeg, section 5)
-curl -s -u "$USER" -H "X-Tenant: $TENANT" https://eegfaktura.at/api/master/masterdata
+curl -s -u "$EEGF_USER" -H "X-Tenant: $TENANT" https://eegfaktura.at/api/master/masterdata
 ```
 
 ### 2.1 `GET /api/master/masterdata`
@@ -95,7 +96,7 @@ All members of the tenant with their metering points (same number of members as 
 ### 2.2 `POST /energystore/query/{ecId}/metadata`
 
 ```bash
-curl -s -u "$USER" -H "X-Tenant: $TENANT" -X POST -d '{}' \
+curl -s -u "$EEGF_USER" -H "X-Tenant: $TENANT" -X POST -d '{}' \
   "https://eegfaktura.at/energystore/query/$EC_ID/metadata"
 # → {"AT003…": {"periodBegin": <ms>, "periodEnd": <ms>}, …}
 ```
@@ -104,7 +105,8 @@ One entry per metering point that has energy data; metering points still in stat
 ### 2.3 `POST /energystore/query/rawdata`
 
 ```bash
-curl -s -u "$USER" -H "X-Tenant: $TENANT" -H "Content-Type: application/json" \
+# one value per day for November 2025 (start and end in milliseconds, Vienna time)
+curl -s -u "$EEGF_USER" -H "X-Tenant: $TENANT" -H "Content-Type: application/json" \
   -d '{"ecId": "'$EC_ID'", "start": 1761951600000, "end": 1764543599999,
        "cps": [{"meteringPoint": "AT003…"}]}' \
   "https://eegfaktura.at/energystore/query/rawdata?f=agg(1d)"
@@ -233,7 +235,12 @@ with "…", and a shortened token fails.
 
 ## 4. Members (Bearer)
 
+The examples in sections 4–7 use `TOKEN`, an access token. In the shell the simplest way is to copy it from the
+browser (section 3.5); it is valid for 60 seconds. For longer work use `eegf_auth.py` from Python (section 10.3),
+which renews it.
+
 ```bash
+TOKEN='eyJhbGciOi…'  # access token, copied from the browser (3.5)
 curl -s -H "Authorization: Bearer $TOKEN" -H "tenant: $TENANT" -H "Accept: application/json" \
   https://eegfaktura.at/api/participant | jq '.[] | {participantNumber, email: .contact.email}'
 ```
@@ -281,8 +288,20 @@ tested.
 ### 6.2 Bearer
 
 ```bash
+RC_NUMBER=RC100123   # RC number of the community (rcNumber in GET /api/eeg); usually equals the tenant
 E=(-H "Authorization: Bearer $TOKEN" -H "X-Tenant: $RC_NUMBER" -H "Content-Type: application/json")
+
+# energy data of one metering point, one value per day (November 2026, Vienna time)
+curl -s "${E[@]}" -d '{"meters": ["AT003…"], "start": 1793487600000, "end": 1796079599999}' \
+  "https://eegfaktura.at/energystore/eeg/v2/$EC_ID/raw?f=agg(1d)"
+# date of the newest energy data
+curl -s "${E[@]}" "https://eegfaktura.at/energystore/eeg/$EC_ID/lastRecordDate"
+# community totals for November 2026
+curl -s "${E[@]}" -d '{"type": "YM", "year": 2026, "segment": 11}' \
+  "https://eegfaktura.at/energystore/eeg/v2/$EC_ID/summary"
 ```
+`E` is a bash/zsh array with the three headers; `"${E[@]}"` inserts them into each call. `TOKEN` as in section 4,
+`EC_ID` as in section 2. `-d` makes curl send a `POST`.
 
 | Route | Body | Answer |
 |---|---|---|
